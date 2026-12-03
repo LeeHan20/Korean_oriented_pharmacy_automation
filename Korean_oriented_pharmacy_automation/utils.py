@@ -252,8 +252,10 @@ def _get_xl_app_from_xlmain(xlmain_hwnd: int):
 
 def get_okosc_workbook():
     """
-    열린 '통합 문서N' Excel 창을 F12로 자동화 레포 폴더에 저장합니다.
-    파일명은 창 제목 그대로 사용하며, 같은 이름의 파일이 있으면 덮어씁니다.
+    열린 OKOSC 통합문서 Excel 창을 F12로 자동화 레포 폴더에 저장합니다.
+    지원 제목 형식:
+      - 통합 문서N
+      - 임시저장 CXML + 날짜/시간 형식 (예: 임시저장CXML20261203123456)
     반환: 저장된 XLSX 파일 경로 (str)
     """
     import win32gui
@@ -261,19 +263,13 @@ def get_okosc_workbook():
     import win32clipboard
     import pyautogui
 
-    title_pat = re.compile(r'통합\s*문서\s*\d+')
+    title_pat = re.compile(
+        r'(?i)(?:통합\s*문서\s*\d+|임시저장\s*CXML[^\-–]*?)'
+    )
     script_dir = os.path.dirname(os.path.abspath(__file__))
     deadline = time.time() + 20
 
-    # ── 기존 파일 미리 삭제 (덮어쓰기 다이얼로그 방지) ─────────────────────
-    integrated_path = r"C:\Users\COM\Desktop\automation\Korean_oriented_pharmacy_automation\통합 문서1.xlsx"
-    try:
-        if os.path.exists(integrated_path):
-            os.remove(integrated_path)
-    except Exception:
-        pass
-
-    # ── XLMAIN "통합 문서N" 창 찾기 ──────────────────────────────────────────
+    # ── XLMAIN 통합문서 창 찾기 ─────────────────────────────────────────────
     target_hwnd = None
     target_title = None
     while time.time() < deadline:
@@ -291,14 +287,12 @@ def get_okosc_workbook():
 
     if not target_hwnd:
         raise RuntimeError(
-            "'통합 문서 N' 형식의 Excel 창을 찾을 수 없습니다.\n"
+            "OKOSC 통합문서 Excel 창을 찾을 수 없습니다.\n"
+            "지원 형식: '통합 문서 N' 또는 '임시저장 CXML + 날짜/시간'\n"
             "OKOSC에서 택배목록을 먼저 열어주세요."
         )
 
     # ── OKOSC가 Excel에 데이터를 다 쓸 때까지 대기 ──────────────────────────
-    # fc_DataTable2EXCEL_1이 COM으로 행을 채우는 중에 F12를 누르면
-    # RPC_E_CALL_REJECTED 에러가 나고 데이터도 잘립니다.
-    # 창 제목이 일정 시간 동안 변하지 않으면 쓰기 완료로 판단합니다.
     stable_deadline = time.time() + 30
     prev_title = target_title
     stable_count = 0
@@ -307,7 +301,7 @@ def get_okosc_workbook():
         cur_title = win32gui.GetWindowText(target_hwnd)
         if cur_title == prev_title:
             stable_count += 1
-            if stable_count >= 6:   # 3초간 제목 변화 없음 → 안정화 완료
+            if stable_count >= 6:
                 target_title = cur_title
                 break
         else:
@@ -315,12 +309,23 @@ def get_okosc_workbook():
             stable_count = 0
 
     # ── 창 제목에서 워크북명 추출 → 저장 경로 결정 ──────────────────────────
-    # 예: "통합 문서1 - Microsoft Excel"  →  "통합 문서1"
-    wb_name = re.sub(r'\s*[-–]\s*(Microsoft\s*)?Excel.*$', '', target_title,
-                     flags=re.IGNORECASE).strip()
+    wb_name = re.sub(
+        r'\s*(?:[-–]\s*(?:Microsoft\s*)?Excel(?:.*)?)$',
+        '', target_title,
+        flags=re.IGNORECASE
+    ).strip()
+    wb_name = re.sub(r'^\[.*?\]\s*', '', wb_name).strip()
+    wb_name = re.sub(r'\s*\[[^\]]*\]\s*$', '', wb_name).strip()
     if not wb_name.lower().endswith('.xlsx'):
         wb_name += '.xlsx'
     abs_save = os.path.join(script_dir, wb_name)
+
+    # 현재 저장 대상 파일이 있으면 덮어쓰기 대화상자 방지용으로 삭제
+    try:
+        if os.path.exists(abs_save):
+            os.remove(abs_save)
+    except Exception:
+        pass
 
     # ── 클립보드에 저장 전체 경로 세팅 (IME 우회) ───────────────────────────
     try:
@@ -337,9 +342,8 @@ def get_okosc_workbook():
     time.sleep(0.5)
 
     pyautogui.hotkey('f12')
-    time.sleep(2.5)          # 대화상자 열릴 때까지 대기
+    time.sleep(2.5)
 
-    # 파일 이름 필드 전체 선택 후 전체 경로 붙여넣기
     pyautogui.hotkey('ctrl', 'a')
     time.sleep(0.2)
     pyautogui.hotkey('ctrl', 'v')
@@ -350,7 +354,6 @@ def get_okosc_workbook():
     # ── 덮어쓰기·형식 확인 다이얼로그 처리 ─────────────────────────────────
     for _ in range(8):
         time.sleep(0.5)
-        # 방법 1: 타이틀 직접 매칭
         for dlg_name in ("Microsoft Excel", "Excel"):
             hw = win32gui.FindWindow(None, dlg_name)
             if hw and win32gui.IsWindowVisible(hw):
@@ -360,7 +363,6 @@ def get_okosc_workbook():
                     pass
                 pyautogui.press('enter')
                 time.sleep(0.3)
-        # 방법 2: #32770 클래스 기반 (한국어 Excel 팝업 대응)
         found = []
         def _cb(hwnd, _):
             if (win32gui.GetClassName(hwnd) == '#32770'
